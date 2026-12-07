@@ -1,0 +1,96 @@
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+def projectDir = layout.projectDirectory.dir('visuals/sword-continuity')
+def baseline = file(providers.gradleProperty('swordVisualsBase').get())
+def pal = file(providers.gradleProperty('swordVisualsPal').get())
+def metadata = 'META-INF/neoforge.mods.toml'
+def resources = projectDir.dir('src/main/resources')
+def currentMetadata = resources.file(metadata)
+def overlayPaths = fileTree(resources).files.collect { resource ->
+    resources.asFile.toPath().relativize(resource.toPath()).toString().replace('\\', '/')
+} as Set
+def coreVersion = project.version.toString()
+def version = coreVersion == '0.13.3' ? '0.13.3.5' : coreVersion
+def verifiedMetadata = layout.buildDirectory.dir('sword-continuity/metadata')
+def compiled = layout.buildDirectory.dir('sword-continuity/classes')
+def sources = fileTree(projectDir.dir('src/main/java')) {
+    include '**/*.java'
+    if (coreVersion == '0.13.3') exclude '**/PunchVisualMixin.java', '**/TimeStopVisualMixin.java'
+}
+def classes = sources.files.collect { source ->
+    projectDir.dir('src/main/java').asFile.toPath().relativize(source.toPath()).toString().replace('\\', '/').replace('.java', '')
+}
+
+def prepare = tasks.register('checkSwordVisualsBaseline') {
+    inputs.files(baseline, pal)
+    inputs.file(currentMetadata)
+    inputs.properties(coreVersion: coreVersion, visualsVersion: version)
+    outputs.dir(verifiedMetadata)
+    doLast {
+        def verify = { File artifact, String digest ->
+            if (!artifact.isFile() || !MessageDigest.getInstance('SHA-256').digest(artifact.bytes).encodeHex().toString().equalsIgnoreCase(digest)) {
+                throw new GradleException('Unexpected dependency artifact ' + artifact.name)
+            }
+        }
+        verify(baseline, 'E8EE366E990305EDEDF7010E7A3231F0FA87054CE3CECC15C9B335DAA468FA22')
+        verify(pal, 'E41EE06000FC95444A482018EC24B3F1E79EB111CA6B8CA119E61CEABF9136C5')
+        new ZipFile(baseline).withCloseable { zip ->
+            def entry = zip.getEntry(metadata)
+            def original = zip.getInputStream(entry).withCloseable { it.getText('UTF-8') }
+            if (!original.contains('version="0.13.3.1"') || !original.contains('versionRange="[0.13.3]"')) {
+                throw new GradleException('Unexpected Visuals baseline metadata')
+            }
+            def destination = verifiedMetadata.get().file(metadata).asFile
+            destination.parentFile.mkdirs()
+            def manifest = coreVersion == '0.13.3' ? original : currentMetadata.asFile.getText('UTF-8')
+            manifest = manifest.replaceFirst(/(?m)^version="[^"]*"/, 'version="' + version + '"')
+                    .replaceFirst(/(?m)(^modId="combatprototype"\r?\ntype="required"\r?\nversionRange=)"[^"]*"/,
+                            '$1"[' + coreVersion + ']"')
+            destination.setText(manifest, 'UTF-8')
+        }
+    }
+}
+
+def compileSword = tasks.register('compileSwordVisuals', JavaCompile) {
+    dependsOn prepare, tasks.named('compileJava')
+    source = sources
+    classpath = sourceSets.main.output.classesDirs + sourceSets.main.compileClasspath + files(baseline, pal)
+    javaCompiler = javaToolchains.compilerFor(java.toolchain)
+    destinationDirectory = compiled
+    options.encoding = 'UTF-8'
+    options.release = 21
+    options.compilerArgs.add('-proc:none')
+}
+
+tasks.register('buildSwordVisuals', Zip) {
+    group = 'build'
+    description = 'Package the sword animation continuity update on the verified Opus S04 Visuals.'
+    dependsOn compileSword
+    from(zipTree(baseline)) {
+        exclude metadata
+        exclude { entry -> overlayPaths.contains(entry.path) }
+        classes.each { exclude it + '.class', it + '$*.class' }
+    }
+    from(verifiedMetadata)
+    from(compiled)
+    from(resources) {
+        exclude metadata
+    }
+    destinationDirectory = layout.buildDirectory.dir(coreVersion == '0.13.3'
+            ? 'release/V0.13.3-SwordContinuity' : 'release/V' + coreVersion)
+    archiveFileName = 'combatprototype-visuals-' + version + '.jar'
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
+tasks.named('compileTestJava', JavaCompile) {
+    dependsOn compileSword
+    source(projectDir.dir('src/test/java'))
+    classpath += files(compiled, baseline)
+}
+
+tasks.named('test', Test) {
+    classpath += files(compiled, baseline)
+}

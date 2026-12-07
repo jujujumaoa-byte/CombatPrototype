@@ -1,0 +1,63 @@
+### Gradle ###
+.gradle
+reference/
+tools/
+test-results/
+.java-tmp/
+run-packaged/
+run-stage4-client/
+run-stage5-client/
+run-stage6-client/
+run-stage6-compat-client/
+run-v07-baseline-client/
+run-v07-client/
+run-v071-client/
+run-v08-client/
+run-v09-final/
+run-v10-final/
+run-v10-template-failure/
+run-v10-fixture-failure/
+run-next-final/
+run-network/
+run-n12-batch4-client/
+backups/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+!**/src/**/build/
+
+### IntelliJ IDEA ###
+.idea/
+*.iws
+*.iml
+*.ipr
+out/
+!**/src/**/out/
+
+.run/
+
+### Eclipse ###
+.apt_generated
+.classpath
+.eclipse/
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/**/bin/
+
+### VS Code ###
+.vscode/
+
+### Mac OS ###
+.DS_Store
+
+### Minecraft Modding ###
+run/
+!**/src/**/run/
+**/src/generated/**/.cache/
+repo/
+!**/src/**/repo/
+
+docs/codex-auto/logs/

@@ -1,0 +1,71 @@
+package dev.combatprototype.attack;
+
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.Vec3;
+
+/** Permits one native knockback invocation on the intended victim, even inside nested event callbacks. */
+public final class FistKnockback {
+    private static final ThreadLocal<Attempt> REQUESTED = new ThreadLocal<>();
+    private static final ThreadLocal<Attempt> RUNNING = new ThreadLocal<>();
+
+    public static final class Attempt {
+        private final LivingEntity target;
+        private final KnockbackSource source;
+        private boolean entered;
+        private boolean horizontalImpulse;
+
+        private Attempt(LivingEntity target, KnockbackSource source) {
+            this.target = target;
+            this.source = source;
+        }
+    }
+
+    public static boolean apply(LivingEntity target, KnockbackSource source, Runnable nativeCall) {
+        var previous = REQUESTED.get();
+        var attempt = new Attempt(target, source);
+        REQUESTED.set(attempt);
+        try {
+            nativeCall.run();
+            return attempt.horizontalImpulse;
+        } finally {
+            restore(REQUESTED, previous);
+        }
+    }
+
+    public static Attempt enter(LivingEntity target) {
+        var previous = RUNNING.get();
+        var request = REQUESTED.get();
+        if (request != null && request.target == target && !request.entered) {
+            request.entered = true;
+            RUNNING.set(request);
+        } else {
+            RUNNING.remove();
+        }
+        return previous;
+    }
+
+    public static void exit(Attempt previous) {
+        restore(RUNNING, previous);
+    }
+
+    public static boolean ignoresResistance(LivingEntity target) {
+        var attempt = RUNNING.get();
+        return attempt != null && attempt.target == target && attempt.source.bypassesResistance();
+    }
+
+    public static void recordWrite(LivingEntity target, Vec3 before, Vec3 after) {
+        var attempt = RUNNING.get();
+        if (attempt == null || attempt.target != target) return;
+        double change = after.subtract(before).horizontalDistanceSqr();
+        double resultingSpeed = after.horizontalDistanceSqr();
+        attempt.horizontalImpulse = Double.isFinite(change) && Double.isFinite(resultingSpeed)
+                && change > 1.0E-10 && resultingSpeed > 1.0E-10;
+    }
+
+    private static void restore(ThreadLocal<Attempt> slot, Attempt attempt) {
+        if (attempt == null) slot.remove();
+        else slot.set(attempt);
+    }
+
+    private FistKnockback() {}
+}

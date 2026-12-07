@@ -1,0 +1,18 @@
+# Disable autocrlf on generated files, they always generate with LF
+# Add any extra files or paths here to make git stop saying they
+# are changed when only line endings change.
+src/generated/**/.cache/* text eol=lf
+src/generated/**/*.json text eol=lf
+
+# Requirement snapshots retain the exact uploaded bytes, including line endings.
+docs/FINISHER_REQUIREMENTS_V1.0.md -text
+docs/V0_10_REQUIREMENTS.md -text whitespace=-blank-at-eol
+docs/V0_7_REQUIREMENTS.md -text
+docs/V0_8_REVISED_REQUIREMENTS.md -text
+docs/V0_9_REQUIREMENTS.md -text
+docs/NEXT_REQUIREMENTS.md -text whitespace=-blank-at-eol,-blank-at-eof
+docs/V12_COMBAT_REQUIREMENTS.md -text whitespace=-blank-at-eol,-blank-at-eof
+
+# Retain the read-only N12 camera authority byte-for-byte, including line endings.
+src/main/resources/assets/combatprototype/camera/orbit_360_then_dolly_P1_verified.json -text
+src/main/resources/data/combatprototype/damage_type/dimension_cut.json text eol=lf
