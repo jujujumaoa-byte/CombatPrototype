@@ -1,0 +1,86 @@
+package dev.combatprototype.mixin;
+
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import dev.combatprototype.attack.AttackWindup;
+import dev.combatprototype.control.EntityFreezeManager;
+import dev.combatprototype.defense.ParryManager;
+import dev.combatprototype.defense.PhaseDashManager;
+import dev.combatprototype.finisher.FinisherManager;
+import net.minecraft.network.protocol.PacketUtils;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/** Ignore only frozen movement packets; keep acknowledgements, keep-alives and all connection ticks alive. */
+@Mixin(ServerGamePacketListenerImpl.class)
+abstract class FrozenPlayerMovementMixin {
+    @Shadow public ServerPlayer player;
+    @Shadow private boolean clientIsFloating;
+    @Shadow private int aboveGroundTickCount;
+    @Shadow private boolean clientVehicleIsFloating;
+    @Shadow private int aboveGroundVehicleTickCount;
+    @Unique private long combatprototype$lastFreezeCorrection = Long.MIN_VALUE;
+    @Unique private long combatprototype$lastWindupCorrection = Long.MIN_VALUE;
+
+    @Inject(method = "tick", at = @At("HEAD"))
+    private void combatprototype$clearFrozenFloatingEvidence(CallbackInfo ci) {
+        boolean playerFrozen = EntityFreezeManager.isFrozen(player);
+        if (playerFrozen || AttackWindup.committed(player)) {
+            // Movement packets are deliberately ignored while frozen. Their last pre-freeze
+            // floating verdict must not accumulate into a flying kick during connection upkeep.
+            clientIsFloating = false;
+            aboveGroundTickCount = 0;
+        }
+        if (playerFrozen || EntityFreezeManager.isFrozen(player.getRootVehicle())) {
+            clientVehicleIsFloating = false;
+            aboveGroundVehicleTickCount = 0;
+        }
+    }
+    @WrapMethod(method = "handleMoveVehicle")
+    private void combatprototype$frozenVehicleMovement(ServerboundMoveVehiclePacket packet, Operation<Void> original) {
+        ServerGamePacketListenerImpl listener = (ServerGamePacketListenerImpl) (Object) this;
+        PacketUtils.ensureRunningOnSameThread(packet, listener, player.serverLevel());
+        if (EntityFreezeManager.isFrozen(player) || EntityFreezeManager.isFrozen(player.getRootVehicle())) return;
+        original.call(packet);
+    }
+    @WrapMethod(method = "handleMovePlayer")
+    private void combatprototype$frozenMovement(ServerboundMovePlayerPacket packet, Operation<Void> original) {
+        ServerGamePacketListenerImpl listener = (ServerGamePacketListenerImpl) (Object) this;
+        PacketUtils.ensureRunningOnSameThread(packet, listener, player.serverLevel());
+        if (!EntityFreezeManager.isFrozen(player)) {
+            if (AttackWindup.committed(player)) {
+                original.call(new ServerboundMovePlayerPacket.Rot(packet.getYRot(player.getYRot()), packet.getXRot(player.getXRot()), player.onGround()));
+                long now = ParryManager.clock(player);
+                double x = packet.getX(player.getX()) - player.getX();
+                double y = packet.getY(player.getY()) - player.getY();
+                double z = packet.getZ(player.getZ()) - player.getZ();
+                if (x * x + y * y + z * z > 1.0E-6 && combatprototype$lastWindupCorrection != now) {
+                    combatprototype$lastWindupCorrection = now;
+                    listener.teleport(player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot());
+                    if (player.getDeltaMovement().lengthSqr() > 1.0E-8)
+                        listener.send(new ClientboundSetEntityMotionPacket(player));
+                }
+            } else if(FinisherManager.isTravelling(player) || PhaseDashManager.isTravelling(player)) {
+                // Autopath owns horizontal motion; vanilla still checks vertical gravity/collisions
+                // and current camera rotation. Connection/teleport acknowledgements keep running.
+                original.call(new ServerboundMovePlayerPacket.PosRot(player.getX(),packet.getY(player.getY()),player.getZ(),
+                        packet.getYRot(player.getYRot()),packet.getXRot(player.getXRot()),packet.isOnGround()));
+            } else original.call(packet);
+            return;
+        }
+        long now = ParryManager.clock(player);
+        if (combatprototype$lastFreezeCorrection == Long.MIN_VALUE || now - combatprototype$lastFreezeCorrection >= 10) {
+            combatprototype$lastFreezeCorrection = now;
+            listener.teleport(player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot());
+        }
+    }
+}

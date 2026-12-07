@@ -1,0 +1,103 @@
+package dev.combatprototype.visuals.client;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import org.joml.Matrix4f;
+import dev.combatprototype.network.AxeVisualPayload.Phase;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import org.joml.Vector3f;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+/** Tapered light strip sampled from the baked edge in the actual held-item render pass. */
+public final class ViewBladeTrace {
+    private record Ends(Vector3f tip,Vector3f base){}
+    private record Shot(int t,Ends ends){}
+    private static final RenderType LAYER=RenderType.entityTranslucent(ResourceLocation.fromNamespaceAndPath("combatprototype","susanoo/susanoo_white.png"));
+    private static final Map<BakedModel,Ends> edges=new WeakHashMap<>();
+    private static final class Trail {
+        BakedModel model;
+        boolean left;
+        Shot previous,current;
+    }
+    private static final Map<AbstractClientPlayer,Trail> world = new WeakHashMap<>();
+    private static final Map<AbstractClientPlayer,Trail> view = new WeakHashMap<>();
+    public static long quads, candidates, sampled;
+    private static Ends geometry(BakedModel m){
+        float min=Float.POSITIVE_INFINITY,max=Float.NEGATIVE_INFINITY;Vector3f tip=new Vector3f(),base=new Vector3f();
+        for(var q:m.getQuads(null,null,RandomSource.create(42))){int[] a=q.getVertices();int stride=a.length/4;if(stride<3)continue;
+            for(int i=0;i<4;i++){int n=i*stride;float x=Float.intBitsToFloat(a[n]),y=Float.intBitsToFloat(a[n+1]),z=Float.intBitsToFloat(a[n+2]);
+                if(!Float.isFinite(x+y+z)||Math.abs(z-.5f)>.20f)continue;
+                float d=x+y;if(d>max){max=d;tip.set(x,y,z);}if(d<min){min=d;base.set(x,y,z);}}}
+        if(max-min<.45f)return new Ends(null,null);
+        return new Ends(tip,new Vector3f(tip).lerp(base,.64f)); // Use the outer working edge, leaving the item grip unlit.
+    }
+    public static void draw(AbstractClientPlayer p,ItemStack item,ItemDisplayContext context,boolean left,PoseStack stack,MultiBufferSource buffers,float partial){
+        var mc=Minecraft.getInstance();
+        if(p!=mc.player || !mc.options.getCameraType().isFirstPerson() || !VisualConfig.FIRST_PERSON.get()){
+            view.remove(p);return;
+        }
+        sample(view,p,item,context,left,stack,buffers,partial,null,null);
+    }
+    static void endWorld(AbstractClientPlayer p){world.remove(p);}
+    static void drawWorld(AbstractClientPlayer p,ItemStack item,ItemDisplayContext context,boolean left,
+                          PoseStack stack,MultiBufferSource buffers,float partial,Matrix4f inverse,Matrix4f root){
+        sample(world,p,item,context,left,stack,buffers,partial,inverse,root);
+    }
+    private static void sample(Map<AbstractClientPlayer,Trail> trails, AbstractClientPlayer p,ItemStack item,
+                               ItemDisplayContext context,boolean left,PoseStack stack,MultiBufferSource buffers,
+                               float partial,Matrix4f inverse,Matrix4f root){
+        if(!VisualConfig.ANIMATIONS.get() || VisualConfig.PARTICLE_BUDGET.get()==0 || !BladeStroke.cutting(p,partial)){
+            trails.remove(p);return;
+        }
+        var model=Minecraft.getInstance().getItemRenderer().getModel(item,p.level(),p,p.getId()+context.ordinal());
+        candidates++;
+        if(model.isCustomRenderer()){trails.remove(p);return;}
+        var edge=edges.computeIfAbsent(model,ViewBladeTrace::geometry);
+        if(edge.tip==null){trails.remove(p);return;}
+        sampled++;
+        var trail=trails.computeIfAbsent(p,ignored->new Trail());
+        if(trail.model!=model || trail.left!=left || trail.current!=null && Math.abs(p.tickCount-trail.current.t)>1){
+            trail.previous=null;trail.current=null;trail.model=model;trail.left=left;
+        }
+        stack.pushPose();
+        Ends now;
+        try {
+            model.getTransforms().getTransform(context).apply(left,stack);
+            stack.translate(-.5,-.5,-.5);
+            Matrix4f matrix=stack.last().pose();
+            // The previous edge is stored in actor space so camera movement cannot paint a false sweep.
+            if(inverse!=null)matrix=new Matrix4f(inverse).mul(matrix);
+            now=new Ends(matrix.transformPosition(new Vector3f(edge.tip)),matrix.transformPosition(new Vector3f(edge.base)));
+        }finally{stack.popPose();}
+        if(trail.current==null || trail.current.t!=p.tickCount)trail.previous=trail.current;
+        trail.current=new Shot(p.tickCount,now);
+        if(trail.previous==null)return;
+        var old=trail.previous.ends;
+        float d=old.tip.distanceSquared(now.tip);
+        if(d<.00004f || d>(root==null?.6f:3f))return;
+        var vc=buffers.getBuffer(LAYER);
+        int color=CsprAxe.posePhase(p)==Phase.CHOP?0xf6b680:0xc5b2ff;
+        vertex(vc,root,old.tip,color,22);
+        vertex(vc,root,new Vector3f(old.tip).lerp(old.base,.07f),color,3);
+        vertex(vc,root,now.base,color,26);
+        vertex(vc,root,now.tip,0xeaf7ff,116);
+        quads++;
+    }
+    private static void vertex(VertexConsumer v,Matrix4f root,Vector3f position,int rgb,int alpha){
+        var a=root==null?position:root.transformPosition(new Vector3f(position));
+        v.addVertex(a.x,a.y,a.z).setColor(rgb>>16,(rgb>>8)&255,rgb&255,alpha).setUv(.5f,.5f).setOverlay(OverlayTexture.NO_OVERLAY).setLight(LightTexture.FULL_BRIGHT).setNormal(0,0,1);
+    }
+    static void clear(){view.clear();world.clear();}
+    private ViewBladeTrace(){}
+}
